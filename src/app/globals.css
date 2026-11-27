@@ -5,25 +5,73 @@
 @tailwind utilities;
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f3f5f8;
+  --foreground: #0f172a;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --background: #0b1120;
+    --foreground: #e5e7eb;
   }
 }
 
+html,
 body {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
   color: var(--foreground);
   background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+/* ── App chrome around <TimelineMap /> ─────────────────────────────────── */
+
+.tl-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--tl-ink);
+  text-decoration: none;
+  border-radius: 10px;
+}
+
+.tl-brand__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--tl-ink);
+  color: var(--tl-surface);
+}
+
+.tl-brand__name {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.tl-loading {
+  min-height: 100vh;
+  background: var(--background);
 }
 
 @layer utilities {
   .text-balance {
     text-wrap: balance;
   }
+}
+
+/* Match the page background to the theme chosen in the app's toggle */
+body:has(.timeline-map--light) {
+  background: #f3f5f8;
+}
+
+body:has(.timeline-map--dark) {
+  background: #0b1120;
 }

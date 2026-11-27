@@ -5,7 +5,7 @@ import {Pin} from "./types";
 
 
 // List of common timezone abbreviations mapped to IANA equivalents
-const timezoneAbbreviations: Record<string, string> = {
+export const timezoneAbbreviations: Record<string, string> = {
     "gmt": "Etc/GMT",
     "utc": "Etc/UTC",
     "est": "America/New_York",

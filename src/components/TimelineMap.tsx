@@ -1,16 +1,17 @@
 'use client';
 
 import './TimelineMap.css';
-import { MapContainer, TileLayer, Marker, FeatureGroup, Popup, useMap } from 'react-leaflet';
-import L from 'leaflet';
-import terminator from '@joergdietrich/leaflet.terminator';
-import React, { useMemo } from 'react';
-import { DateTime } from 'luxon';
-import { convertTime, findClosestTimezone } from '@/lib/timezone';
-import { parseTime } from '@/lib/parseParams';
-import { Pin } from '@/lib/types';
+import React from 'react';
+import {DateTime} from 'luxon';
+import {findClosestTimezone} from '@/lib/timezone';
+import {buildDayModel, DEFAULT_WORK_HOURS, type WorkHours, type ZoneRow} from '@/lib/schedule';
+import {Pin} from '@/lib/types';
+import MapView from './timeline/MapView';
+import Toolbar from './timeline/Toolbar';
+import TimelinePanel from './timeline/TimelinePanel';
 
-export type { Pin };
+export type {Pin};
+export type {WorkHours, ZoneRow};
 
 export interface TimelineConfig {
     fromZone: string;
@@ -26,335 +27,74 @@ export interface TimelineMapProps {
     date?: string;
     theme?: 'light' | 'dark' | 'auto';
     terminator?: boolean;
+    /** Show the toolbar and the timeline panel. When false, renders a full-height map only. */
     showControls?: boolean;
+    /** Working hours used for shading and the "best time to meet" finder. Default 9–17. */
+    workHours?: WorkHours;
+    /** Rendered at the start of the toolbar (e.g. your logo). */
+    header?: React.ReactNode;
+    /** Link shown in the toolbar's copy-link field. Hidden when omitted. */
+    shareUrl?: string | ((config: TimelineConfig) => string);
     onPinClick?: (pin: Pin) => void;
     onConfigChange?: (config: TimelineConfig) => void;
+    onThemeChange?: (theme: 'light' | 'dark') => void;
 }
 
-/**
- * Inner component that uses useMap() to fit bounds after render.
- * Must be rendered inside a MapContainer.
- */
-function MapFitter({ pins }: { pins: Pin[] }) {
-    const map = useMap();
+const sameConfig = (a: TimelineConfig, b: TimelineConfig) =>
+    a.fromZone === b.fromZone &&
+    a.time === b.time &&
+    a.date === b.date &&
+    a.toZones.length === b.toZones.length &&
+    a.toZones.every((z, i) => z === b.toZones[i]);
 
-    React.useEffect(() => {
-        if (!map || pins.length === 0) return;
-
-        const validPins = pins.filter(
-            (p) => typeof p.latitude === 'number' && typeof p.longitude === 'number'
-        );
-        if (validPins.length === 0) return;
-
-        const bounds = validPins.map((p): [number, number] => [p.latitude, p.longitude]);
-
-        if (bounds.length === 1) {
-            map.setView(bounds[0], 5);
-        } else {
-            map.fitBounds(bounds, { padding: [40, 40] });
-        }
-    }, [map, pins]);
-
-    return null;
+function systemTheme(): 'light' | 'dark' {
+    return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-/**
- * Renders the day/night terminator overlay on the map.
- * Uses the from-pin's datetime so the shadow matches the displayed time.
- */
-function DayNightTerminator({ pins }: { pins: Pin[] }) {
-    const map = useMap();
-
-    React.useEffect(() => {
-        if (!map) return;
-
-        const fromPin = pins.find((p) => p.isFrom && p.date);
-        const time = fromPin ? new Date(fromPin.date) : undefined;
-
-        const layer = terminator({ time });
-        layer.addTo(map);
-
-        return () => {
-            map.removeLayer(layer);
-        };
-    }, [map, pins]);
-
-    return null;
-}
-
-/**
- * Resolve the effective theme ('light' | 'dark') from the theme prop.
- * When theme is 'auto', uses prefers-color-scheme media query.
- */
+/** Resolve 'auto' against prefers-color-scheme and follow changes. */
 function useEffectiveTheme(theme: 'light' | 'dark' | 'auto'): 'light' | 'dark' {
-    const getSystemTheme = (): 'light' | 'dark' =>
-        typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
-            ? 'dark'
-            : 'light';
-
-    const [effectiveTheme, setEffectiveTheme] = React.useState<'light' | 'dark'>(() =>
-        theme === 'auto' ? getSystemTheme() : theme
-    );
+    const [system, setSystem] = React.useState<'light' | 'dark'>(systemTheme);
 
     React.useEffect(() => {
-        if (theme !== 'auto') {
-            setEffectiveTheme(theme);
-            return;
-        }
-
-        setEffectiveTheme(getSystemTheme());
-
+        if (theme !== 'auto') return;
         const mq = window.matchMedia('(prefers-color-scheme: dark)');
-        const handler = (e: MediaQueryListEvent) => setEffectiveTheme(e.matches ? 'dark' : 'light');
+        const handler = (e: MediaQueryListEvent) => setSystem(e.matches ? 'dark' : 'light');
+        setSystem(mq.matches ? 'dark' : 'light');
         mq.addEventListener('change', handler);
         return () => mq.removeEventListener('change', handler);
     }, [theme]);
 
-    return effectiveTheme;
+    return theme === 'auto' ? system : theme;
 }
 
-interface ControlsPanelProps {
-    fromZone: string;
-    toZones: string[];
-    time: string;
-    date: string;
-    onChange: (config: TimelineConfig) => void;
-    onFocusZone?: (zone: string) => void;
-}
-
-function ControlsPanel({ fromZone, toZones, time, date, onChange, onFocusZone }: ControlsPanelProps) {
-    const [newZone, setNewZone] = React.useState('');
-    const [timeInput, setTimeInput] = React.useState(time);
-    const [timeError, setTimeError] = React.useState(false);
-
-    // Keep the local time input in sync when external time changes
+/** Re-render every 30 s while following the clock, so "now" stays current. */
+function useClock(enabled: boolean): DateTime {
+    const [now, setNow] = React.useState(() => DateTime.now());
     React.useEffect(() => {
-        setTimeInput(time);
-        setTimeError(false);
-    }, [time]);
-
-    const addZone = () => {
-        const trimmed = newZone.trim();
-        if (!trimmed) return;
-        if (!fromZone) {
-            onChange({ fromZone: trimmed, toZones, time, date });
-        } else {
-            onChange({ fromZone, toZones: [...toZones, trimmed], time, date });
-        }
-        setNewZone('');
-    };
-
-    const removeZone = (index: number) => {
-        // index 0 = fromZone; index >= 1 = toZones[index - 1]
-        if (index === 0) {
-            // Promote the first toZone (if any) to fromZone
-            const [nextFrom, ...rest] = toZones;
-            onChange({ fromZone: nextFrom || '', toZones: rest, time, date });
-        } else {
-            const nextToZones = toZones.filter((_, i) => i !== index - 1);
-            onChange({ fromZone, toZones: nextToZones, time, date });
-        }
-    };
-
-    const commitTime = () => {
-        const trimmed = timeInput.trim();
-        if (!trimmed) {
-            // Empty = clear time (use "now")
-            setTimeError(false);
-            if (time) onChange({ fromZone, toZones, time: undefined, date });
-            return;
-        }
-        const parsed = parseTime(trimmed);
-        if (!parsed) {
-            setTimeError(true);
-            return;
-        }
-        setTimeError(false);
-        setTimeInput(parsed);
-        if (parsed !== time) {
-            onChange({ fromZone, toZones, time: parsed, date });
-        }
-    };
-
-    const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const value = e.target.value;
-        onChange({ fromZone, toZones, time, date: value || undefined });
-    };
-
-    const allZones = fromZone ? [fromZone, ...toZones] : toZones;
-
-    return (
-        <div className="timeline-map-controls">
-            <div className="timeline-map-controls-row">
-                <label className="timeline-map-controls-label">Date</label>
-                <input
-                    type="date"
-                    className="timeline-map-controls-input"
-                    value={date || ''}
-                    onChange={handleDateChange}
-                />
-                <label className="timeline-map-controls-label">Time</label>
-                <input
-                    type="text"
-                    className={`timeline-map-controls-input timeline-map-controls-input--time${
-                        timeError ? ' timeline-map-controls-input--error' : ''
-                    }`}
-                    value={timeInput}
-                    placeholder="e.g. 1900 or 08:00"
-                    onChange={(e) => {
-                        setTimeInput(e.target.value);
-                        if (timeError) setTimeError(false);
-                    }}
-                    onBlur={commitTime}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                            e.preventDefault();
-                            commitTime();
-                        }
-                    }}
-                />
-            </div>
-            <div className="timeline-map-controls-zones">
-                {allZones.length === 0 && (
-                    <span className="timeline-map-controls-empty">No timezones added yet</span>
-                )}
-                {allZones.map((zone, i) => (
-                    <span
-                        key={`${zone}-${i}`}
-                        className={`timeline-map-controls-chip${
-                            i === 0 ? ' timeline-map-controls-chip--from' : ''
-                        }${onFocusZone ? ' timeline-map-controls-chip--clickable' : ''}`}
-                        onClick={onFocusZone ? () => onFocusZone(zone) : undefined}
-                        title={onFocusZone ? `Focus ${zone}` : undefined}
-                    >
-                        {i === 0 && <span className="timeline-map-controls-chip-label">from</span>}
-                        {zone}
-                        <button
-                            type="button"
-                            className="timeline-map-controls-chip-remove"
-                            aria-label={`Remove ${zone}`}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                removeZone(i);
-                            }}
-                        >
-                            ×
-                        </button>
-                    </span>
-                ))}
-            </div>
-            <div className="timeline-map-controls-row">
-                <input
-                    type="text"
-                    className="timeline-map-controls-input timeline-map-controls-input--zone"
-                    value={newZone}
-                    placeholder="Add timezone (e.g. tokyo, pst, Europe/London)"
-                    onChange={(e) => setNewZone(e.target.value)}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                            e.preventDefault();
-                            addZone();
-                        }
-                    }}
-                />
-                <button
-                    type="button"
-                    className="timeline-map-controls-button"
-                    onClick={addZone}
-                    disabled={!newZone.trim()}
-                >
-                    Add
-                </button>
-            </div>
-        </div>
-    );
+        if (!enabled) return;
+        setNow(DateTime.now());
+        const id = setInterval(() => setNow(DateTime.now()), 30_000);
+        return () => clearInterval(id);
+    }, [enabled]);
+    return now;
 }
 
-interface PinPopupProps {
-    pin: Pin;
-    onEdit: (pin: Pin, date: string, time: string) => void;
-}
-
-function PinPopup({ pin, onEdit }: PinPopupProps) {
-    const dt = DateTime.fromISO(pin.date, { setZone: true });
-    const dtDate = dt.toFormat('yyyy-MM-dd');
-    const dtTime = dt.toFormat('HH:mm');
-    const tzAbbr = pin.time.split(' ').pop() || '';
-
-    const [timeInput, setTimeInput] = React.useState(dtTime);
-    const [timeError, setTimeError] = React.useState(false);
-
-    React.useEffect(() => {
-        setTimeInput(dtTime);
-        setTimeError(false);
-    }, [dtTime]);
-
-    const commitTime = () => {
-        const trimmed = timeInput.trim();
-        if (!trimmed) {
-            setTimeInput(dtTime);
-            setTimeError(false);
-            return;
-        }
-        const parsed = parseTime(trimmed);
-        if (!parsed) {
-            setTimeError(true);
-            return;
-        }
-        setTimeError(false);
-        setTimeInput(parsed);
-        if (parsed !== dtTime) {
-            onEdit(pin, dtDate, parsed);
-        }
+function rowToPin(row: ZoneRow): Pin {
+    return {
+        name: row.zone,
+        latitude: row.latitude,
+        longitude: row.longitude,
+        time: row.dateTime.toFormat('yyyy-MM-dd HH:mm z'),
+        date: row.dateTime.toISO() || '',
+        dateTime: row.dateTime,
+        isFrom: row.isBase,
     };
-
-    const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const newDate = e.target.value;
-        if (newDate && newDate !== dtDate) {
-            onEdit(pin, newDate, dtTime);
-        }
-    };
-
-    return (
-        <div
-            className={`pin-popup pin-popup--${pin.isFrom ? 'from' : 'to'}`}
-            data-tz={pin.name}
-        >
-            <div className="pin-popup-name">{pin.name}</div>
-            <div className="pin-popup-row">
-                <input
-                    type="date"
-                    className="pin-popup-input pin-popup-input--date"
-                    value={dtDate}
-                    onChange={handleDateChange}
-                />
-                <input
-                    type="text"
-                    className={`pin-popup-input pin-popup-input--time${
-                        timeError ? ' pin-popup-input--error' : ''
-                    }`}
-                    value={timeInput}
-                    onChange={(e) => {
-                        setTimeInput(e.target.value);
-                        if (timeError) setTimeError(false);
-                    }}
-                    onBlur={commitTime}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                            e.preventDefault();
-                            commitTime();
-                        }
-                    }}
-                />
-            </div>
-            <div className="pin-popup-tz">{tzAbbr}</div>
-        </div>
-    );
 }
 
 /**
  * Standalone TimelineMap component — no Next.js dynamic() wrapper required.
- * Accepts timezone props and internally computes Pin positions via timezone utils.
+ * Works controlled (pass onConfigChange and feed the config back in) or
+ * uncontrolled (it keeps its own state, seeded from props).
  */
 export default function TimelineMap({
     fromZone,
@@ -364,127 +104,160 @@ export default function TimelineMap({
     theme = 'light',
     terminator: showTerminator = false,
     showControls = true,
+    workHours = DEFAULT_WORK_HOURS,
+    header,
+    shareUrl,
     onPinClick,
     onConfigChange,
+    onThemeChange,
 }: TimelineMapProps) {
-    const effectiveTheme = useEffectiveTheme(theme);
+    const [config, setConfig] = React.useState<TimelineConfig>({fromZone, toZones, time, date});
 
-    const [pins, setPins] = React.useState<Pin[]>(() =>
-        convertTime(fromZone, toZones, time, date)
-    );
-
-    // Recompute pins when props change
+    // Follow prop changes from the parent
     React.useEffect(() => {
-        setPins(convertTime(fromZone, toZones, time, date));
+        const next = {fromZone, toZones, time, date};
+        setConfig((prev) => (sameConfig(prev, next) ? prev : next));
     }, [fromZone, toZones, time, date]);
 
-    // Fix 1: Wrap divIcon in useMemo to avoid recreating on every render
-    const divIcon = useMemo(
-        () =>
-            L.divIcon({
-                className: 'custom-icon',
-                html: `<div class="circle"></div>`,
-            }),
-        []
+    const [themeChoice, setThemeChoice] = React.useState(theme);
+    React.useEffect(() => setThemeChoice(theme), [theme]);
+    const effectiveTheme = useEffectiveTheme(themeChoice);
+    const dark = effectiveTheme === 'dark';
+
+    const [highlightZone, setHighlightZone] = React.useState<string>();
+
+    const isLive = !config.time && !config.date;
+    const now = useClock(isLive);
+
+    const model = React.useMemo(
+        () => buildDayModel(config.fromZone, config.toZones, {time: config.time, date: config.date, workHours, now}),
+        [config, workHours, now],
     );
 
-    const handlePinEdit = (pin: Pin, newDate: string, newTime: string) => {
-        if (!pin.name) return;
-        const newCanonical = pin.name;
-        const currentFromCanonical = fromZone ? findClosestTimezone(fromZone) : undefined;
+    const update = React.useCallback(
+        (next: TimelineConfig) => {
+            setConfig(next);
+            onConfigChange?.(next);
+        },
+        [onConfigChange],
+    );
 
-        let newFromZone: string;
-        let newToZones: string[];
+    const allRaw = config.fromZone ? [config.fromZone, ...config.toZones] : config.toZones;
+    const dayStart = model.dayStart;
+    const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
-        if (newCanonical === currentFromCanonical) {
-            // Editing the current from-zone — just update time/date, keep zone order/raw form
-            newFromZone = fromZone;
-            newToZones = toZones;
-        } else {
-            // Promote this pin to from. Prefer the existing raw form in toZones for clean URLs.
-            const existingRaw = toZones.find((z) => findClosestTimezone(z) === newCanonical);
-            newFromZone = existingRaw || newCanonical;
-            // Remove any toZone that canonicalizes to the new from
-            newToZones = toZones.filter((z) => findClosestTimezone(z) !== newCanonical);
-            // Prepend the previous from
-            if (fromZone) newToZones.unshift(fromZone);
-        }
-
-        // Update local pins immediately so library users (no onConfigChange) still see the update
-        setPins(convertTime(newFromZone, newToZones, newTime, newDate));
-
-        onConfigChange?.({
-            fromZone: newFromZone,
-            toZones: newToZones,
-            time: newTime,
-            date: newDate,
-        });
-        onPinClick?.(pin);
+    const handlers = {
+        scrub: (minutes: number) => {
+            update({...config, time: hhmm(minutes), date: config.date ?? dayStart?.toISODate() ?? undefined});
+        },
+        shiftDay: (days: number) => {
+            if (!dayStart) return;
+            update({...config, date: dayStart.plus({days}).toISODate() ?? undefined, time: config.time ?? hhmm(model.minutes)});
+        },
+        pickDate: (iso: string) => update({...config, date: iso, time: config.time ?? hhmm(model.minutes)}),
+        now: () => update({...config, time: undefined, date: undefined}),
+        setBase: (row: ZoneRow) => {
+            setHighlightZone(row.zone);
+            const rest = allRaw.filter((z) => z !== row.raw);
+            const pinned = !isLive;
+            update({
+                fromZone: row.raw,
+                toZones: rest,
+                time: pinned ? row.dateTime.toFormat('HH:mm') : undefined,
+                date: pinned ? row.dateTime.toISODate() ?? undefined : undefined,
+            });
+        },
+        remove: (raw: string) => {
+            const idx = allRaw.indexOf(raw);
+            if (idx === -1) return;
+            const next = allRaw.filter((_, i) => i !== idx);
+            const [nextFrom = '', ...nextTo] = next;
+            update({...config, fromZone: nextFrom, toZones: nextTo});
+        },
+        add: (value: string): boolean => {
+            const zone = findClosestTimezone(value);
+            if (!zone) return false;
+            if (model.rows.some((r) => r.zone === zone)) {
+                setHighlightZone(zone);
+                return true;
+            }
+            if (!config.fromZone) update({...config, fromZone: value});
+            else update({...config, toZones: [...config.toZones, value]});
+            return true;
+        },
+        toggleTheme: () => {
+            const next = dark ? 'light' : 'dark';
+            setThemeChoice(next);
+            onThemeChange?.(next);
+        },
+        pinClick: (row: ZoneRow) => {
+            setHighlightZone(row.zone);
+            onPinClick?.(rowToPin(row));
+        },
     };
 
-    const validPins = pins.filter((p) => !p.invalid);
-    const invalidPins = pins.filter((p) => p.invalid);
+    // Clear the pin/row highlight after a moment
+    React.useEffect(() => {
+        if (!highlightZone) return;
+        const id = setTimeout(() => setHighlightZone(undefined), 2400);
+        return () => clearTimeout(id);
+    }, [highlightZone]);
+
+    const resolvedShareUrl = typeof shareUrl === 'function' ? shareUrl(config) : shareUrl;
+    const isToday = !!dayStart && dayStart.hasSame(now.setZone(dayStart.zone), 'day');
+
+    const map = (
+        <div className="tl-map">
+            <MapView
+                rows={model.rows}
+                time={model.selected?.toJSDate()}
+                showTerminator={showTerminator}
+                dark={dark}
+                highlightZone={highlightZone}
+                onPinClick={handlers.pinClick}
+            />
+            {showControls && showTerminator && (
+                <div className="tl-map__badge" aria-hidden="true">
+                    <span className="tl-map__sun" />
+                    Day and night at the selected time
+                </div>
+            )}
+        </div>
+    );
+
+    if (!showControls) {
+        return <div className={`timeline-map timeline-map--${effectiveTheme} timeline-map--bare`}>{map}</div>;
+    }
 
     return (
         <div className={`timeline-map timeline-map--${effectiveTheme}`}>
-            {invalidPins.length > 0 && (
-                <div className="timeline-map-invalid-banner">
-                    Unknown timezone{invalidPins.length > 1 ? 's' : ''}:{' '}
-                    {invalidPins.map((p) => `"${p.name}"`).join(', ')}
-                </div>
-            )}
-            {showControls && onConfigChange && (
-                <ControlsPanel
-                    fromZone={fromZone}
-                    toZones={toZones}
-                    time={time || ''}
-                    date={date || ''}
-                    onChange={onConfigChange}
-                    onFocusZone={(zone) => {
-                        const canonical = findClosestTimezone(zone);
-                        if (!canonical) return;
-                        const popup = document.querySelector<HTMLElement>(
-                            `.pin-popup[data-tz="${CSS.escape(canonical)}"]`
-                        );
-                        const timeInput = popup?.querySelector<HTMLInputElement>(
-                            '.pin-popup-input--time'
-                        );
-                        timeInput?.focus();
-                        timeInput?.select();
-                    }}
+            <Toolbar
+                header={header}
+                dateLabel={(model.selected ?? now).setLocale('en-US').toFormat('ccc, LLL d, yyyy')}
+                isoDate={(dayStart ?? now).toISODate() ?? ''}
+                isToday={isToday}
+                isLive={isLive}
+                shareUrl={resolvedShareUrl}
+                dark={dark}
+                onPrevDay={() => handlers.shiftDay(-1)}
+                onNextDay={() => handlers.shiftDay(1)}
+                onPickDate={handlers.pickDate}
+                onNow={handlers.now}
+                onToggleTheme={handlers.toggleTheme}
+            />
+            <main className="tl-shell">
+                {map}
+                <TimelinePanel
+                    model={model}
+                    workHours={workHours}
+                    highlightZone={highlightZone}
+                    onScrub={handlers.scrub}
+                    onSetBase={handlers.setBase}
+                    onRemove={handlers.remove}
+                    onAdd={handlers.add}
                 />
-            )}
-            <MapContainer
-                zoom={3}
-                center={[0, 0]}
-                className={effectiveTheme === 'dark' ? 'timeline-map-dark' : ''}
-                style={{ height: '100vh', width: '100%' }}
-            >
-                <TileLayer
-                    url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                    attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-                />
-                <MapFitter pins={validPins} />
-                {showTerminator && <DayNightTerminator pins={validPins} />}
-                <FeatureGroup>
-                    {validPins.map((pin) => (
-                        <Marker
-                            key={pin.name}
-                            position={[pin.latitude, pin.longitude]}
-                            icon={divIcon}
-                            eventHandlers={{
-                                add: (e) => {
-                                    e.target.openPopup();
-                                },
-                            }}
-                        >
-                            <Popup autoClose={false} closeButton={false} closeOnClick={false}>
-                                <PinPopup pin={pin} onEdit={handlePinEdit} />
-                            </Popup>
-                        </Marker>
-                    ))}
-                </FeatureGroup>
-            </MapContainer>
+                <p className="tl-footnote">Times follow each city’s official time-zone rules, including daylight saving.</p>
+            </main>
         </div>
     );
 }

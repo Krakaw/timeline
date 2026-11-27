@@ -44,6 +44,50 @@ Timezones can be specified as:
 - **City names (fuzzy):** `vancouver`, `london`, `tokyo` (fuzzy matched via Levenshtein distance)
 - **Common abbreviations:** `pst`, `est`, `gmt`, `utc`, `jst`, `bst`, etc.
 
+## `<TimelineMap />` Component
+
+The main UI: a toolbar (date, Now/Live, copy link, theme), a world map with day/night shading and labelled pins, and a 24-hour timeline for every city with a "best time to meet" finder.
+
+```tsx
+import TimelineMap from 'timeline-v2';
+import 'timeline-v2/style.css';
+
+<TimelineMap
+  fromZone="vancouver"
+  toZones={['london', 'tokyo']}
+  terminator
+  theme="auto"
+  onConfigChange={(config) => console.log(config)}
+/>
+```
+
+| Prop | Type | Description |
+|------|------|-------------|
+| `fromZone` | `string` | Base city / zone (fuzzy name, IANA name or abbreviation) |
+| `toZones` | `string[]` | Other cities to compare |
+| `time` / `date` | `string?` | `HH:MM` / `YYYY-MM-DD`. Omit both to follow the clock ("Live") |
+| `theme` | `'light' \| 'dark' \| 'auto'` | Colour theme (default `light`) |
+| `terminator` | `boolean` | Shade night on the map at the selected time |
+| `showControls` | `boolean` | Toolbar + timeline panel (default `true`); `false` renders a full-height map only |
+| `workHours` | `{ start, end }` | Working hours for shading and overlap (default `9`–`17`) |
+| `header` | `ReactNode` | Rendered at the start of the toolbar (e.g. a logo) |
+| `shareUrl` | `string \| (config) => string` | Shows the copy-link field |
+| `onConfigChange` | `(config) => void` | Called when cities, date or time change |
+| `onPinClick` | `(pin: Pin) => void` | Called when a map pin is clicked |
+| `onThemeChange` | `(theme) => void` | Called when the theme toggle is used |
+
+`buildDayModel()` (in `@/lib/schedule`) exposes the same per-city rows, hour strips and overlap data without any UI.
+
+## Link previews (Open Graph)
+
+Every page sets an `og:image` that mirrors its path:
+
+```
+/api/og/vancouver/london/tokyo/2026-11-26/14:30
+```
+
+The 1200×630 card shows the base time, each city's local time with its 24-hour strip, and the best time to meet. Links with a fixed time are cached for a year; "live" links (no time) are cached for 5 minutes. Set `SITE_URL` to change the absolute URL used in metadata (default `https://timeline.dyn-ip.me`). The old `/api/generateImage.jpg?fromTime=…&toTime=…` endpoint still works for previews that were already shared.
+
 ## `<WorldMap />` Component
 
 The interactive map component renders pins for each timezone with popups showing local times.
