@@ -1,5 +1,5 @@
 import levenshtein from 'fast-levenshtein';
-import {DateTime} from "luxon";
+import {DateTime, IANAZone} from "luxon";
 import {timezoneLocations} from "./timezoneLocations";
 import {Pin} from "./types";
 
@@ -90,6 +90,11 @@ export function findClosestTimezone(query: string): string | undefined {
     });
     if (exactMatch) {
         return exactMatch.canonical;
+    }
+
+    // Intl.supportedValuesOf can list legacy names (Asia/Calcutta), so a valid modern name may be missing from it.
+    if (query.includes('/') && IANAZone.isValidZone(query)) {
+        return query;
     }
 
     let closestMatch: { name: string, canonical: string } | undefined;

@@ -31,6 +31,8 @@ export interface TimelineMapProps {
     showControls?: boolean;
     /** Working hours used for shading and the "best time to meet" finder. Default 9–17. */
     workHours?: WorkHours;
+    /** Called when the user edits working hours. Pass to persist them. */
+    onWorkHoursChange?: (workHours: WorkHours) => void;
     /** Rendered at the start of the toolbar (e.g. your logo). */
     header?: React.ReactNode;
     /** Link shown in the toolbar's copy-link field. Hidden when omitted. */
@@ -104,12 +106,13 @@ export default function TimelineMap({
     theme = 'light',
     terminator: showTerminator = false,
     showControls = true,
-    workHours = DEFAULT_WORK_HOURS,
+    workHours: workHoursProp = DEFAULT_WORK_HOURS,
     header,
     shareUrl,
     onPinClick,
     onConfigChange,
     onThemeChange,
+    onWorkHoursChange,
 }: TimelineMapProps) {
     const [config, setConfig] = React.useState<TimelineConfig>({fromZone, toZones, time, date});
 
@@ -123,6 +126,13 @@ export default function TimelineMap({
     React.useEffect(() => setThemeChoice(theme), [theme]);
     const effectiveTheme = useEffectiveTheme(themeChoice);
     const dark = effectiveTheme === 'dark';
+
+    const [workHours, setWorkHours] = React.useState(workHoursProp);
+    React.useEffect(() => setWorkHours(workHoursProp), [workHoursProp]);
+    const changeWorkHours = (next: WorkHours) => {
+        setWorkHours(next);
+        onWorkHoursChange?.(next);
+    };
 
     const [highlightZone, setHighlightZone] = React.useState<string>();
 
@@ -255,6 +265,7 @@ export default function TimelineMap({
                     onSetBase={handlers.setBase}
                     onRemove={handlers.remove}
                     onAdd={handlers.add}
+                    onWorkHoursChange={changeWorkHours}
                 />
                 <p className="tl-footnote">Times follow each city’s official time-zone rules, including daylight saving.</p>
             </main>

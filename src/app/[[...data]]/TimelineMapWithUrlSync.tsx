@@ -2,7 +2,8 @@
 
 import React from 'react';
 import dynamic from 'next/dynamic';
-import type {TimelineConfig} from '@/components/TimelineMap';
+import type {TimelineConfig, WorkHours} from '@/components/TimelineMap';
+import {DEFAULT_WORK_HOURS} from '@/lib/schedule';
 import {Globe} from '@/components/timeline/icons';
 
 // TimelineMap uses Leaflet which requires browser APIs — disable SSR.
@@ -20,6 +21,15 @@ interface Props {
 
 type ThemeChoice = 'light' | 'dark' | 'auto';
 const THEME_KEY = 'timeline-theme';
+const WORK_HOURS_KEY = 'timeline-work-hours';
+
+function isWorkHours(v: unknown): v is WorkHours {
+    const w = v as WorkHours;
+    return (
+        Number.isInteger(w?.start) && Number.isInteger(w?.end) &&
+        w.start >= 0 && w.start <= 23 && w.end >= 1 && w.end <= 24 && w.start !== w.end
+    );
+}
 
 function buildPath({fromZone, toZones, time, date}: TimelineConfig): string {
     const parts: string[] = [];
@@ -60,6 +70,16 @@ export default function TimelineMapWithUrlSync(initial: Props) {
         }
     }, []);
 
+    const [workHours, setWorkHours] = React.useState<WorkHours>(DEFAULT_WORK_HOURS);
+    React.useEffect(() => {
+        try {
+            const saved = JSON.parse(localStorage.getItem(WORK_HOURS_KEY) ?? 'null');
+            if (isWorkHours(saved)) setWorkHours(saved);
+        } catch {
+            // storage unavailable or corrupt — keep the default
+        }
+    }, []);
+
     // Keep the address bar in sync. history.replaceState (instead of
     // router.replace) avoids a server round-trip on every slider step.
     React.useEffect(() => {
@@ -83,6 +103,15 @@ export default function TimelineMapWithUrlSync(initial: Props) {
             header={<Brand />}
             shareUrl={(c) => `${typeof window !== 'undefined' ? window.location.origin : ''}${buildPath(c)}`}
             onConfigChange={setConfig}
+            workHours={workHours}
+            onWorkHoursChange={(w) => {
+                setWorkHours(w);
+                try {
+                    localStorage.setItem(WORK_HOURS_KEY, JSON.stringify(w));
+                } catch {
+                    // ignore
+                }
+            }}
             onThemeChange={(t) => {
                 setTheme(t);
                 try {

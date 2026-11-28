@@ -14,6 +14,8 @@ interface TimelinePanelProps {
     onSetBase: (row: ZoneRow) => void;
     onRemove: (raw: string) => void;
     onAdd: (value: string) => boolean;
+    /** When set, the legend lets the user edit working hours */
+    onWorkHoursChange?: (workHours: WorkHours) => void;
 }
 
 const RULER = Array.from({length: 24}, (_, i) =>
@@ -36,6 +38,7 @@ export default function TimelinePanel({
     onSetBase,
     onRemove,
     onAdd,
+    onWorkHoursChange,
 }: TimelinePanelProps) {
     const {rows, best, overlap, minutes, selected, invalid} = model;
     const base = rows[0];
@@ -317,7 +320,11 @@ export default function TimelinePanel({
             <div className="tl-legend">
                 <span>
                     <i className="tl-swatch tl-swatch--work" aria-hidden="true" />
-                    Working hours ({workLabel})
+                    {onWorkHoursChange ? (
+                        <WorkHoursPicker workHours={workHours} onChange={onWorkHoursChange} />
+                    ) : (
+                        <>Working hours ({workLabel})</>
+                    )}
                 </span>
                 <span>
                     <i className="tl-swatch tl-swatch--edge" aria-hidden="true" />
@@ -331,6 +338,30 @@ export default function TimelinePanel({
 
             <AddCity existing={rows.map((r) => r.zone)} at={selected} onAdd={onAdd} />
         </section>
+    );
+}
+
+function WorkHoursPicker({workHours, onChange}: {workHours: WorkHours; onChange: (w: WorkHours) => void}) {
+    const {start, end} = workHours;
+    return (
+        <>
+            Working hours
+            <select aria-label="Working hours start" value={start} onChange={(e) => onChange({start: Number(e.target.value), end})}>
+                {Array.from({length: 24}, (_, h) => (
+                    <option key={h} value={h} disabled={h === end}>
+                        {formatHour(h)}
+                    </option>
+                ))}
+            </select>
+            –
+            <select aria-label="Working hours end" value={end} onChange={(e) => onChange({start, end: Number(e.target.value)})}>
+                {Array.from({length: 24}, (_, i) => i + 1).map((h) => (
+                    <option key={h} value={h} disabled={h === start}>
+                        {formatHour(h)}
+                    </option>
+                ))}
+            </select>
+        </>
     );
 }
 

@@ -1,6 +1,7 @@
-import {DateTime} from 'luxon';
+import {DateTime, IANAZone} from 'luxon';
 import {findClosestTimezone, timezoneAbbreviations} from './timezone';
 import {timezoneLocations} from './timezoneLocations';
+import {zoneCountries} from './zoneCountries';
 
 /**
  * Pure helpers that turn a timeline config (zones + optional date/time) into
@@ -286,6 +287,28 @@ export function zoneSlug(zone: string): string {
     return findClosestTimezone(slug) === zone ? slug : zone;
 }
 
+const COUNTRY_ALIASES: Record<string, string> = {us: 'US', usa: 'US', america: 'US', uk: 'GB', britain: 'GB', uae: 'AE'};
+
+let countries: {code: string; name: string; key: string}[] | undefined;
+function allCountries() {
+    if (!countries) {
+        const names = new Intl.DisplayNames(['en'], {type: 'region'});
+        countries = Object.keys(zoneCountries).map((code) => {
+            const name = names.of(code) ?? code;
+            return {code, name, key: name.toLowerCase()};
+        });
+    }
+    return countries;
+}
+
+/** Countries matching the query: exact name/alias, or a name prefix once the query has 3+ characters. */
+function matchCountries(q: string): {code: string; name: string; exact: boolean}[] {
+    const alias = COUNTRY_ALIASES[q];
+    return allCountries()
+        .filter(({code, key}) => code === alias || key === q || (q.length >= 3 && key.startsWith(q)))
+        .map(({code, name, key}) => ({code, name, exact: code === alias || key === q}));
+}
+
 export function searchZones(query: string, exclude: string[] = [], limit = 6): ZoneSuggestion[] {
     const q = query.trim().toLowerCase();
     if (!q) return [];
@@ -303,6 +326,19 @@ export function searchZones(query: string, exclude: string[] = [], limit = 6): Z
     const abbr = timezoneAbbreviations[q];
     if (abbr) {
         push({zone: abbr, value: q, city: cityName(abbr), region: regionName(abbr), via: q.toUpperCase()}, -1);
+    }
+
+    // A country lists all of its zones, west to east, so the full set of choices is visible.
+    const now = DateTime.now();
+    for (const {code, name, exact} of matchCountries(q)) {
+        const zones = zoneCountries[code]
+            .filter((z) => IANAZone.isValidZone(z))
+            .map((z) => ({z, offset: now.setZone(z).offset}))
+            .sort((a, b) => a.offset - b.offset || cityName(a.z).localeCompare(cityName(b.z)));
+        zones.forEach(({z}, i) =>
+            push({zone: z, value: zoneSlug(z), city: cityName(z), region: name}, (exact ? 0.5 : 1.5) + i / 1000),
+        );
+        limit += zones.length;
     }
 
     for (const zone of allZones()) {

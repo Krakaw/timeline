@@ -1069,6 +1069,15 @@
     gap: 6px;
 }
 
+.tl-legend select {
+    font: inherit;
+    color: var(--tl-ink);
+    background: var(--tl-surface);
+    border: 1px solid var(--tl-border);
+    border-radius: 6px;
+    padding: 1px 4px;
+}
+
 .tl-swatch {
     width: 14px;
     height: 10px;
@@ -1164,6 +1173,8 @@
     border: 1px solid var(--tl-border);
     background: var(--tl-surface);
     box-shadow: var(--tl-shadow-pop);
+    max-height: min(360px, 50vh);
+    overflow-y: auto;
 }
 
 .tl-add__option {

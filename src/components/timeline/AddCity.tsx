@@ -28,6 +28,10 @@ export default function AddCity({existing, at, onAdd, autoFocus}: AddCityProps) 
     const quick = POPULAR_ZONES.filter((z) => !existing.includes(z)).slice(0, 5);
     const showList = open && query.trim().length > 0;
 
+    React.useEffect(() => {
+        if (showList) document.getElementById(`${listId}-${active}`)?.scrollIntoView({block: 'nearest'});
+    }, [active, showList, listId]);
+
     const add = (value: string) => {
         if (onAdd(value)) {
             setQuery('');
