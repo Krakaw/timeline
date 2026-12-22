@@ -1,0 +1,23 @@
+# timeline on live.locotec, at ~/workspace/timeline/docker-compose.yml beside
+# .env (from deploy/.env.example). `make deploy` copies this file there.
+#
+# One container and no ./www: the pages and Open Graph images are rendered per
+# request by Next.js, so there is no static bundle for host nginx to serve.
+# No database.
+
+services:
+  timeline:
+    image: ghcr.io/krakaw/timeline:${VERSION:?VERSION is not set in .env}
+    pull_policy: always
+    container_name: timeline
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Loopback only; host nginx proxies here.
+      - "127.0.0.1:7980:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO/dev/null", "http://127.0.0.1:3000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

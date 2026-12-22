@@ -185,3 +185,17 @@ npm run lint     # ESLint
 ```bash
 docker-compose up
 ```
+
+## Deployment
+
+Runs on `live.locotec` in `~/workspace/timeline`, behind the host's nginx.
+
+```bash
+make release              # bump, tag, push; CI builds ghcr.io/krakaw/timeline
+make deploy               # run that tag on the host, once CI is done
+
+make docker-push deploy   # or build here instead of in CI
+make deploy TAG=v0.2.2    # roll back
+```
+
+First-time nginx and certificate setup is described in `deploy/timeline.conf`.
